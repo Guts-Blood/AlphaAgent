@@ -143,25 +143,27 @@ class FactorRegulator(Evaluator):
         return cond1 and cond2 and cond3
     
             
-    def add_factor(self, factor_name: str, factor_expression: str) -> bool:
+    def add_factor(self, factor_names: List[str], factor_expressions: List[str]) -> None:
         """
-        Adds a new factor to the in-memory factor zoo if it passes the duplication check.
-        
+        Adds new factors to the in-memory factor zoo.
+
         Args:
-            factor_name (str): Name of the new factor.
-            factor_expression (str): Expression of the new factor.
-            
-        Returns:
-            bool: True if the factor was added, False otherwise.
+            factor_names (List[str]): Names of the new factors.
+            factor_expressions (List[str]): Expressions of the new factors.
         """
+        if len(factor_names) != len(factor_expressions):
+            raise ValueError(
+                f"factor_names and factor_expressions must have the same length, "
+                f"got {len(factor_names)} and {len(factor_expressions)}"
+            )
         new_factor = pd.DataFrame({
-                'factor_name': factor_name,
-                'factor_expression': factor_expression
-                })
-            
-        self.alphazoo = pd.concat([self.alphazoo, new_factor])
-        self.new_factors.append((factor_name, factor_expression))
-        logger.info(f"Added new factor: {factor_name} with expression: {factor_expression}")
+            'factor_name': factor_names,
+            'factor_expression': factor_expressions,
+        })
+        self.alphazoo = pd.concat([self.alphazoo, new_factor], ignore_index=True)
+        for name, expr in zip(factor_names, factor_expressions):
+            self.new_factors.append((name, expr))
+            logger.info(f"Added new factor: {name} with expression: {expr}")
             
     def save_factor_zoo(self, output_path: Optional[str] = None) -> None:
         """

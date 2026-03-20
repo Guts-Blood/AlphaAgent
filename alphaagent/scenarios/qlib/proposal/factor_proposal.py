@@ -69,7 +69,6 @@ class QlibFactorHypothesisGen(FactorHypothesisGen):
         )
         context_dict = {
             "hypothesis_and_feedback": hypothesis_and_feedback,
-            "RAG": None,
             "hypothesis_output_format": rdagent_prompt_dict["hypothesis_output_format"],
             "hypothesis_specification": rdagent_prompt_dict["factor_hypothesis_specification"],
         }
@@ -115,7 +114,6 @@ class QlibFactorHypothesis2Experiment(FactorHypothesis2Experiment):
             "hypothesis_and_feedback": hypothesis_and_feedback,
             "experiment_output_format": experiment_output_format,
             "target_list": factor_list,
-            "RAG": None,
         }, True
 
     def convert_response(self, response: str, trace: Trace) -> FactorExperiment:
@@ -187,7 +185,6 @@ class AlphaAgentHypothesisGen(FactorHypothesisGen):
             
         context_dict = {
             "hypothesis_and_feedback": hypothesis_and_feedback,
-            "RAG": None,
             "hypothesis_output_format": alphaagent_prompt_dict["hypothesis_output_format"],
             "hypothesis_specification": alphaagent_prompt_dict["factor_hypothesis_specification"],
         }
@@ -222,7 +219,6 @@ class AlphaAgentHypothesisGen(FactorHypothesisGen):
             .render(
                 targets=self.targets,
                 hypothesis_and_feedback=context_dict["hypothesis_and_feedback"],
-                RAG=context_dict["RAG"],
                 round=len(trace.hist)
             )
         )
@@ -261,6 +257,8 @@ class EmptyHypothesisGen(FactorHypothesisGen):
 
 
 class AlphaAgentHypothesis2FactorExpression(FactorHypothesis2Experiment):
+    MAX_RETRIES = 10
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.factor_regulator = FactorRegulator()
@@ -292,7 +290,6 @@ class AlphaAgentHypothesis2FactorExpression(FactorHypothesis2Experiment):
             "function_lib_description": function_lib_description,
             "experiment_output_format": experiment_output_format,
             "target_list": factor_list,
-            "RAG": None,
         }, True
         
     def convert(self, hypothesis: Hypothesis, trace: Trace) -> Experiment:
@@ -315,7 +312,6 @@ class AlphaAgentHypothesis2FactorExpression(FactorHypothesis2Experiment):
                 hypothesis_and_feedback=context["hypothesis_and_feedback"],
                 function_lib_description=context["function_lib_description"],
                 target_list=context["target_list"],
-                RAG=context["RAG"], 
                 expression_duplication=None
             )
         )
@@ -323,50 +319,49 @@ class AlphaAgentHypothesis2FactorExpression(FactorHypothesis2Experiment):
         # Detect duplicated sub-expressions
         flag = False
         expression_duplication_prompt = None
-        while True:
+        retries = 0
+        while retries < self.MAX_RETRIES:
             if flag:
                 break
-                
+
+            if retries > 0:
+                logger.warning(f"Factor expression retry {retries}/{self.MAX_RETRIES}")
+
             resp = APIBackend().build_messages_and_create_chat_completion(user_prompt, system_prompt, json_mode=json_flag)
             response_dict = json.loads(resp)
             proposed_names = []
             proposed_exprs = []
-            
+
             for i, factor_name in enumerate(response_dict):
                 expr = response_dict[factor_name]["expression"]
-                
+
                 # Check if expression is parsable
                 if not self.factor_regulator.is_parsable(expr):
                     logger.info(f"Failed to parse expr: {expr}, retrying...")
+                    retries += 1
                     break
-                
+
                 success, eval_dict = self.factor_regulator.evaluate(expr)
                 if not success:
+                    retries += 1
                     break
-                
+
                 # If expression has problems, regenerate with feedback
                 if not self.factor_regulator.is_expression_acceptable(eval_dict):
-                    if expression_duplication_prompt is not None:
-                        expression_duplication_prompt = '\n\n'.join([expression_duplication_prompt, 
-                        (Environment(undefined=StrictUndefined)
-                            .from_string(alphaagent_prompt_dict["expression_duplication"])
-                            .render(
-                                prev_expression=expr,
-                                duplicated_subtree_size=eval_dict['duplicated_subtree_size'],
-                                duplicated_subtree=eval_dict['duplicated_subtree']
-                            )
-                        )])
-                    else:
-                        expression_duplication_prompt = (
-                            Environment(undefined=StrictUndefined)
-                            .from_string(alphaagent_prompt_dict["expression_duplication"])
-                            .render(
-                                prev_expression=expr,
-                                duplicated_subtree_size=eval_dict['duplicated_subtree_size'],
-                                duplicated_subtree=eval_dict['duplicated_subtree']
-                            )
+                    duplication_fragment = (
+                        Environment(undefined=StrictUndefined)
+                        .from_string(alphaagent_prompt_dict["expression_duplication"])
+                        .render(
+                            prev_expression=expr,
+                            duplicated_subtree_size=eval_dict['duplicated_subtree_size'],
+                            duplicated_subtree=eval_dict['duplicated_subtree']
                         )
-                    
+                    )
+                    if expression_duplication_prompt is not None:
+                        expression_duplication_prompt = '\n\n'.join([expression_duplication_prompt, duplication_fragment])
+                    else:
+                        expression_duplication_prompt = duplication_fragment
+
                     user_prompt = (
                         Environment(undefined=StrictUndefined)
                         .from_string(alphaagent_prompt_dict["hypothesis2experiment"]["user_prompt"])
@@ -376,10 +371,10 @@ class AlphaAgentHypothesis2FactorExpression(FactorHypothesis2Experiment):
                             hypothesis_and_feedback=context["hypothesis_and_feedback"],
                             function_lib_description=context["function_lib_description"],
                             target_list=context["target_list"],
-                            RAG=context["RAG"], 
                             expression_duplication=expression_duplication_prompt
                         )
                     )
+                    retries += 1
                     break
                 else:
                     proposed_names.append(factor_name)
@@ -388,6 +383,11 @@ class AlphaAgentHypothesis2FactorExpression(FactorHypothesis2Experiment):
                         flag = True
                     else:
                         continue
+        else:
+            logger.error(
+                f"Failed to generate acceptable factor expressions after {self.MAX_RETRIES} retries. "
+                "Falling back to last response."
+            )
         
 
         # Add valid factors to the factor regulator
